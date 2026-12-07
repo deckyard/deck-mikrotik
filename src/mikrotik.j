@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 # pragma-jennifer-capability: net
 
 /**
@@ -703,14 +703,14 @@ func abandon(session as Session) {
 # MAX_PENDING_SENTENCES sentences, or the reply caps for all of them, it throws
 # kind "limit".
 func hold(session as Session, s as Sentence) {
-    if (channel.len($session.pending) >= MAX_PENDING_SENTENCES) {
+    if (channel.size($session.pending) >= MAX_PENDING_SENTENCES) {
         overCap("more than {MAX_PENDING_SENTENCES} sentences of other tags are waiting");
     }
     def left as Budget init channel.recv($session.pendingLeft);
     def fits as bool init len($s.words) <= $left.words and $s.bytes <= $left.bytes;
     if ($fits) {
         $left.words = $left.words - len($s.words);
-        $left.bytes = $left.bytes -$s.bytes;
+        $left.bytes = ($left.bytes) - $s.bytes;
     }
     channel.send($session.pendingLeft, $left);
     if (not $fits) {
@@ -729,7 +729,7 @@ def struct Taken {
 # `all`), keeping the others in order.
 func takeHeld(session as Session, tag as string, all as bool) {
     def out as Taken;
-    def n as int init channel.len($session.pending);
+    def n as int init channel.size($session.pending);
     if ($n == 0) {
         return $out;
     }
@@ -800,7 +800,7 @@ func collectReplyWithin(session as Session, tag as string, budget as Budget) {
         def got as Sentence init nextFor($session, $tag, false, $left);
         def sentence as list of string init $got.words;
         $left.words = $left.words - len($sentence);
-        $left.bytes = $left.bytes -$got.bytes;
+        $left.bytes = ($left.bytes) - $got.bytes;
         if ($bad == "") {
             $bad = $got.bad;
         }
