@@ -9,6 +9,8 @@ over the RouterOS™ API (port 8728, or api-ssl on 8729): log in, run commands,
 filter on the router with query words, and read streaming commands such as
 `/interface/monitor-traffic`.
 
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
+
 It was Jennifer's bundled `mikrotik.j` module until 0.27; the surface is the
 same, so moving over changes only the import:
 
@@ -44,7 +46,7 @@ mikrotik.close($s);
 
 ## Requirements
 
-Jennifer 0.28.0 or newer, the default `jennifer` binary (`net`), not
+Jennifer 0.29.0 or newer, the default `jennifer` binary (`net`), not
 `jennifer-tiny`, and a router with the `api` or `api-ssl` service enabled.
 
 ## Development
