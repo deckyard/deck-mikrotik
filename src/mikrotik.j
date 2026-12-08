@@ -263,7 +263,7 @@ func checkWordLen(n as int) {
  * @param password {string} the API password
  * @return {Options} the options
  */
-export func options(host as string, user as string, password as string) {
+export func options(host as string, user as string, password as string) as Options {
     def o as Options;
     $o.host = $host;
     $o.port = 8728;
@@ -282,7 +282,7 @@ export func options(host as string, user as string, password as string) {
  * @param password {string} the API password
  * @return {Options} the options
  */
-export func optionsTLS(host as string, user as string, password as string) {
+export func optionsTLS(host as string, user as string, password as string) as Options {
     def o as Options;
     $o.host = $host;
     $o.port = 8729;
@@ -298,7 +298,7 @@ export func optionsTLS(host as string, user as string, password as string) {
  * @param port {int} the port
  * @return {Options} a fresh options
  */
-export func withPort(o as Options, port as int) {
+export func withPort(o as Options, port as int) as Options {
     def out as Options init $o;
     $out.port = $port;
     return $out;
@@ -313,7 +313,7 @@ export func withPort(o as Options, port as int) {
  * @param pem {bytes} a PEM certificate to trust
  * @return {Options} a fresh options
  */
-export func withCA(o as Options, pem as bytes) {
+export func withCA(o as Options, pem as bytes) as Options {
     def out as Options init $o;
     $out.caCert = $pem;
     return $out;
@@ -328,7 +328,7 @@ export func withCA(o as Options, pem as bytes) {
  * @param o {Options} the options
  * @return {Options} a fresh options
  */
-export func withSkipVerify(o as Options) {
+export func withSkipVerify(o as Options) as Options {
     def out as Options init $o;
     $out.skipVerify = true;
     return $out;
@@ -940,7 +940,7 @@ func login(session as Session, user as string, password as string) {
  * @throws {MikrotikError} kind "mikrotik" on a login failure, or plain TCP
  *   without allowInsecureAuth
  */
-export func connect(opts as Options) {
+export func connect(opts as Options) as Session {
     if (not $opts.tls and not $opts.allowInsecureAuth) {
         fail("refusing to log in over the plaintext API (no TLS); use optionsTLS (api-ssl), " +
             "or set allowInsecureAuth to force");
@@ -981,7 +981,10 @@ export func connect(opts as Options) {
  * @return {list of map of string to string} the reply rows
  * @throws {MikrotikError} kind "mikrotik" on a !trap / !fatal reply
  */
-export func talk(session as Session, command as string, attrs as map of string to string) {
+export func talk(
+    session as Session,
+    command as string,
+    attrs as map of string to string) as list of map of string to string {
     return exchange($session, $command, $attrs, []).rows;
 }
 
@@ -1003,7 +1006,7 @@ export func talkQuery(
     session as Session,
     command as string,
     attrs as map of string to string,
-    queries as list of string) {
+    queries as list of string) as list of map of string to string {
     return exchange($session, $command, $attrs, $queries).rows;
 }
 
@@ -1014,7 +1017,7 @@ export func talkQuery(
  * @return {list of map of string to string} the reply rows
  * @throws {MikrotikError} kind "mikrotik" on a !trap / !fatal reply
  */
-export func print(session as Session, path as string) {
+export func print(session as Session, path as string) as list of map of string to string {
     def none as map of string to string init {};
     return exchange($session, $path + "/print", $none, []).rows;
 }
@@ -1028,7 +1031,10 @@ export func print(session as Session, path as string) {
  * @return {list of map of string to string} the matching reply rows
  * @throws {MikrotikError} kind "mikrotik" on a bad query word or a !trap / !fatal reply
  */
-export func printWhere(session as Session, path as string, queries as list of string) {
+export func printWhere(
+    session as Session,
+    path as string,
+    queries as list of string) as list of map of string to string {
     def none as map of string to string init {};
     return exchange($session, $path + "/print", $none, $queries).rows;
 }
@@ -1042,7 +1048,7 @@ export func printWhere(session as Session, path as string, queries as list of st
  * @return {string} the `=ret=` value, or ""
  * @throws {MikrotikError} kind "mikrotik" on a !trap / !fatal reply
  */
-export func run(session as Session, command as string, attrs as map of string to string) {
+export func run(session as Session, command as string, attrs as map of string to string) as string {
     return exchange($session, $command, $attrs, []).ret;
 }
 
@@ -1066,7 +1072,7 @@ export func talkTagged(
     session as Session,
     command as string,
     attrs as map of string to string,
-    tag as string) {
+    tag as string) as list of map of string to string {
     def t as string init resolveTag($tag);
     def noq as list of string init [];
     def words as list of string init buildTaggedWords($command, $attrs, $noq, $t);
@@ -1084,7 +1090,10 @@ export func talkTagged(
  * @param params {map of string to string} attribute words for the command ({} for none)
  * @return {string} the tag naming this stream (feed it to receiveReply / cancel)
  */
-export func listen(session as Session, command as string, params as map of string to string) {
+export func listen(
+    session as Session,
+    command as string,
+    params as map of string to string) as string {
     def tag as string init uuid.v4();
     def noq as list of string init [];
     send($session, buildTaggedWords($command, $params, $noq, $tag));
@@ -1099,7 +1108,7 @@ export func listen(session as Session, command as string, params as map of strin
  * @return {map of string to string} the next reply's fields, or {} at stream end
  * @throws {MikrotikError} kind "mikrotik" on a genuine !trap / !fatal reply
  */
-export func receiveReply(session as Session, tag as string) {
+export func receiveReply(session as Session, tag as string) as map of string to string {
     return receiveReplyWithin($session, $tag, CONNECT_TIMEOUT_MS);
 }
 
@@ -1119,7 +1128,10 @@ export func receiveReply(session as Session, tag as string) {
  * @throws {MikrotikError} kind "mikrotik" on a genuine !trap / !fatal reply or a
  *   negative timeout
  */
-export func receiveReplyWithin(session as Session, tag as string, timeoutMs as int) {
+export func receiveReplyWithin(
+    session as Session,
+    tag as string,
+    timeoutMs as int) as map of string to string {
     if ($timeoutMs < 0) {
         fail("timeoutMs must be >= 0, got {$timeoutMs}");
     }
@@ -1209,7 +1221,7 @@ func waitSentence(session as Session, timeoutMs as int, endAt as int) {
  * @param session {Session} the session
  * @param tag {string} the stream tag returned by `listen`
  */
-export func cancel(session as Session, tag as string) {
+export func cancel(session as Session, tag as string) as null {
     def words as list of string init buildCancelWords($tag);
     $words[] = ".tag=" + CANCEL_TAG_PREFIX + uuid.v4();
     send($session, $words);
@@ -1220,7 +1232,7 @@ export func cancel(session as Session, tag as string) {
  * closed does nothing.
  * @param session {Session} the session
  */
-export func close(session as Session) {
+export func close(session as Session) as null {
     abandon($session);
 }
 
@@ -1231,6 +1243,6 @@ export func close(session as Session) {
  * @return {Options} a fresh options
  * @deprecated use `withSkipVerify`; removed in the next minor release
  */
-export func insecure(o as Options) {
+export func insecure(o as Options) as Options {
     return withSkipVerify($o);
 }
