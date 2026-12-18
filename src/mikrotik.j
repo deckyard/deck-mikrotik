@@ -1237,7 +1237,7 @@ export func close(session as Session) as null {
 }
 
 /**
- * The old name of `withSkipVerify` (stance 8: one name per builder across
+ * An alias of `withSkipVerify` (stance 8: one name per builder across
  * modules and decks).
  * @param o {Options} the options
  * @return {Options} a fresh options
