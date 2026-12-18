@@ -23,9 +23,9 @@ It leaves out:
 ## Decisions
 
 - **A deck, not a bundled module.** A client for one vendor's protocol belongs
-  in the deck ecosystem. The deck is one of the bundled modules that
-  `jennifer` moves out (M30.1 in its milestones) and keeps the module's
-  surface, so migrating changes only the import.
+  in the deck ecosystem. It replaces the bundled `mikrotik` module, removed in
+  0.28.0, and keeps the module's surface, so migrating changes only the
+  import.
 - **One socket, one reader, replies routed by tag.** A synchronous call
   writes its sentence (in one write) and reads to its `!done` before
   returning, so calls on one session must not overlap. Every read takes only
@@ -136,8 +136,8 @@ router. The examples need one, so CI parses them only.
 
 ## Dependencies on the interpreter
 
-- The floor is `>=0.29.0` (`channel.size`; the calls 0.29.0 removed use their newer forms), for the UTF-8 codecs of `encoding.encode` /
-  `decode`; the bundled module is deprecated from 0.26.0 (M30.1).
+- The floor is `>=0.29.0` (`channel.size`), for the UTF-8 codecs of `encoding.encode` /
+  `decode`.
 - `net` with TLS, read deadlines and `net.NetError` (M28.65); thrown error
   structs (M28.50, M28.53). The `net` capability means the default `jennifer`
   binary only.

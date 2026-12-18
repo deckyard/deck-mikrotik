@@ -11,15 +11,12 @@ filter on the router with query words, and read streaming commands such as
 
 This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
 
-It was Jennifer's bundled `mikrotik.j` module until 0.27; the surface is the
-same, so moving over changes only the import:
+It replaces Jennifer's bundled `mikrotik.j` module, removed in 0.28.0; the
+surface is the same, so moving over changes only the import:
 
 ```jennifer
 import "@deckyard/mikrotik/" as mikrotik;   # was: import "mikrotik.j" as mikrotik;
 ```
-
-Up to 0.3.0 this deck was `@jennifer/mikrotik`. To switch, change the `[decks]`
-entry to `"@deckyard/mikrotik" = "^0.4.0"` and the imports to `"@deckyard/mikrotik/"`.
 
 **[Documentation](https://deckyard.github.io/deck-mikrotik/)**
 
