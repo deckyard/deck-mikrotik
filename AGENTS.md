@@ -118,6 +118,14 @@ tools/check-examples.sh                # every example still works
   yet. Remove a line when you fix it; never add one to make a check pass.
 - **Every chapter in `docs/SUMMARY.md` has a file behind it**, or the docs
   build fails.
+- **The index introduces; topics get pages.** `docs/index.md` says what the
+  deck does, what it needs (capability, binary, floor), how to add it, one
+  short example and which guide page covers what: at most 80 lines. Every
+  subject (sending, receiving, errors, ...) is a page of its own, listed in
+  `docs/SUMMARY.md` under a `# Guides` part before `# Reference`, at most 250
+  lines; split a longer one at its `##` headings. `cheatsheet.md` and
+  `design.md` are reference and exempt. `tools/check-docs.sh` warns past
+  either limit.
 - **`src/` holds only Jennifer source.** It is exactly what consumers vendor.
 
 ## Jennifer habits that save time

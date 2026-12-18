@@ -24,6 +24,10 @@
 #   9  only with a tools/doc-claims.j: every value a guide claims is what the
 #      code returns, every annotated number is one of those values, and every
 #      listing the docs print is byte-for-byte what the code emits
+#  10  page length, a warning only: docs/index.md over 80 lines, or any other
+#      page over 250 (cheatsheet.md and design.md excepted, being reference),
+#      is named with the size it should be split to. The index introduces the
+#      deck and lists the guide; each topic is a page of its own in SUMMARY.md
 #
 # Namespaces follow the deck's shape. A modules deck has one per file in src/
 # (`fastq.open(`); a topics deck has one, the slug (`geo.open(`), and its
@@ -81,6 +85,21 @@ sheet="$(deck_cheatsheet)"
 
 mode="${1:-check}"
 [[ "$mode" == check || "$mode" == --todo ]] || deck_die "usage: tools/check-docs.sh [--todo]"
+
+# --- 10: page length (a warning; the gate stays green) ----------------------
+INDEX_MAX_LINES=80
+PAGE_MAX_LINES=250
+while IFS= read -r -d '' page; do
+    case "$page" in
+        docs/SUMMARY.md | */cheatsheet.md | */design.md) continue ;;
+    esac
+    lines=$(wc -l < "$page")
+    limit=$PAGE_MAX_LINES
+    [[ "$page" == docs/index.md ]] && limit=$INDEX_MAX_LINES
+    if (( lines > limit )); then
+        echo "warning: $page has $lines lines, over $limit: split it into topic pages (one per subject, each in docs/SUMMARY.md)" >&2
+    fi
+done < <(find docs -name '*.md' -print0 | sort -z)
 
 # --- 1-7: the static half, and the parse of every code block ----------------
 JENNIFER="$JENNIFER" python3 - "$sheet" "$mode" <<'PYSTATIC'
