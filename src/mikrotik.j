@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 # pragma-jennifer-capability: net
 
 /**
@@ -43,6 +43,7 @@ use net;
 use binary;
 use strings;
 use maps;
+use math;
 use hash;
 use encoding;
 use uuid;
@@ -55,7 +56,7 @@ use time;
  * the router's certificate against the system roots and the dialled host; a
  * self-signed or private-CA router needs `withCA` (trust a specific cert) or,
  * as a last resort, `withSkipVerify` (accept any cert).
- * @field host {string} the router host (IP or DNS name)
+ * @field host {string} the router host (IP, an IPv6 one with or without brackets, or DNS name)
  * @field port {int} the API port (8728 plain, 8729 api-ssl)
  * @field user {string} the API username
  * @field password {string} the API password
@@ -80,7 +81,8 @@ export def struct Options {
 /**
  * An open, logged-in API session. Copies share the connection and the replies
  * held for later. One task at a time may call into a session: calls on it must
- * not overlap.
+ * not overlap, except that `cancel` may run while another task waits in
+ * `receiveReply`.
  * @field socket {net.Conn} the underlying (plain or TLS) connection
  * @field pending {channel of Sentence} internal: replies of other tags read
  *   while waiting for a reply, held for the call that reads their tag
@@ -621,8 +623,12 @@ func parseTag(sentence as list of string) {
 # Attribute words are `=key=value`; query words are raw RouterOS query words -
 # each starts with `?` (e.g. `?type=ether`, `?>mtu=1000`, or a `?#&` / `?#|` /
 # `?#!` stack operator) - and are appended verbatim, so the full query grammar
-# stays reachable. A query word missing its leading `?` is a caller error.
+# stays reachable. A query word missing its leading `?` is a caller error, and so
+# is an empty command: a zero-length word ends the sentence.
 func buildWords(command as string, attrs as map of string to string, queries as list of string) {
+    if ($command == "") {
+        fail("the command must be non-empty");
+    }
     def words as list of string init [$command];
     for (def key in $attrs) {
         # RouterOS reads `=key=value` up to the second `=`: a key holding `=`
@@ -893,6 +899,15 @@ func send(session as Session, words as list of string) {
 
 # --- login (private) --------------------------------------------------------
 
+# dialAddress is the "host:port" to dial; an IPv6 address goes in brackets,
+# whether or not the caller wrote them.
+func dialAddress(host as string, port as int) {
+    if (strings.contains($host, ":") and not strings.startsWith($host, "[")) {
+        return "[{$host}]:{$port}";
+    }
+    return "{$host}:{$port}";
+}
+
 # challengeResponse builds the pre-6.43 challenge response: "00" + hex(MD5(0x00 +
 # password + challengeBytes)). The challenge is 16 bytes as 32 hex digits.
 func challengeResponse(password as string, challengeHex as string) {
@@ -945,7 +960,7 @@ export func connect(opts as Options) as Session {
         fail("refusing to log in over the plaintext API (no TLS); use optionsTLS (api-ssl), " +
             "or set allowInsecureAuth to force");
     }
-    def addr as string init "{$opts.host}:{$opts.port}";
+    def addr as string init dialAddress($opts.host, $opts.port);
     def socket as net.Conn;
     if ($opts.tls) {
         # api-ssl verifies the router's certificate by default (against the
@@ -956,11 +971,11 @@ export func connect(opts as Options) as Session {
         def tlsOpts as net.TLSOptions;
         $tlsOpts.skipVerify = $opts.skipVerify;
         $tlsOpts.caCert = $opts.caCert;
-        $socket = net.connectWith(
+        $socket = net.connect(
             $addr,
             net.ConnectOptions{timeoutMs: CONNECT_TIMEOUT_MS, tls: true, tlsOptions: $tlsOpts});
     } else {
-        $socket = net.connectWith($addr, net.ConnectOptions{timeoutMs: CONNECT_TIMEOUT_MS});
+        $socket = net.connect($addr, net.ConnectOptions{timeoutMs: CONNECT_TIMEOUT_MS});
     }
     # A refused login must not leak the socket; on success the caller owns the
     # open session.
@@ -1123,7 +1138,8 @@ export func receiveReply(session as Session, tag as string) as map of string to 
  * `cancel`); once a reply has begun it must arrive within the exchange deadline.
  * @param session {Session} the session
  * @param tag {string} the stream tag returned by `listen`
- * @param timeoutMs {int} how long to wait in ms; 0 waits without a limit
+ * @param timeoutMs {int} how long to wait in ms; 0 or `math.MAX_INT` waits
+ *   without a limit
  * @return {map of string to string} the next reply's fields, or {} at stream end
  * @throws {MikrotikError} kind "mikrotik" on a genuine !trap / !fatal reply or a
  *   negative timeout
@@ -1136,14 +1152,25 @@ export func receiveReplyWithin(
         fail("timeoutMs must be >= 0, got {$timeoutMs}");
     }
     def all as bool init len($tag) == 0;
-    def endAt as int init time.unixMilliseconds(time.now()) + $timeoutMs;
+    def startAt as int init time.unixMilliseconds(time.now());
+    def limitMs as int init $timeoutMs;
+    if ($limitMs > math.MAX_INT - $startAt) {
+        # past the last instant an int holds: no limit
+        $limitMs = 0;
+    }
+    def endAt as int init $startAt + $limitMs;
+    # what this call holds is never of its own tag, so once the queue has none
+    # it is not searched again
+    def inQueue as bool init true;
     while (true) {
-        def held as Taken init takeHeld($session, $tag, $all);
         def s as Sentence;
-        if ($held.found) {
+        if ($inQueue) {
+            def held as Taken init takeHeld($session, $tag, $all);
+            $inQueue = $held.found;
             $s = $held.sentence;
-        } else {
-            $s = waitSentence($session, $timeoutMs, $endAt);
+        }
+        if (not $inQueue) {
+            $s = waitSentence($session, $limitMs, $endAt);
         }
         if ($all or $s.tag == $tag) {
             def reply as string init $s.words[0];
@@ -1171,9 +1198,25 @@ export func receiveReplyWithin(
             abandon($session);
             replyError("fatal", parseFields($s.words));
         } elseif (not strings.startsWith($s.tag, CANCEL_TAG_PREFIX)) {
-            hold($session, $s);
+            try {
+                hold($session, $s);
+            } catch (e) {
+                # the sentence is lost to the reader of its tag
+                abandon($session);
+                throw $e;
+            }
         }
     }
+}
+
+# readHead reads the first byte of a sentence, waiting up to `waitMs` (0 for
+# none) however long the stream is quiet; every later read is held to the idle
+# timeout `idleMs` again, also when the wait ran out.
+func readHead(socket as net.Conn, waitMs as int, idleMs as int) {
+    net.setIdleTimeout($socket, 0);
+    defer net.setIdleTimeout($socket, $idleMs);
+    net.setReadDeadline($socket, $waitMs);
+    return readN($socket, 1)[0];
 }
 
 # waitSentence reads the next sentence off the wire: it waits for its first
@@ -1192,9 +1235,7 @@ func waitSentence(session as Session, timeoutMs as int, endAt as int) {
     }
     def head as int init -1;
     try {
-        net.setIdleTimeout($socket, 0);
-        net.setReadDeadline($socket, $wait);
-        $head = readN($socket, 1)[0];
+        $head = readHead($socket, $wait, IDLE_TIMEOUT_MS);
     } catch (e) {
         if ($e.kind != "timeout" and $e.kind != "cancelled") {
             abandon($session);
@@ -1202,7 +1243,6 @@ func waitSentence(session as Session, timeoutMs as int, endAt as int) {
         throw $e;
     }
     try {
-        net.setIdleTimeout($socket, IDLE_TIMEOUT_MS);
         net.setReadDeadline($socket, EXCHANGE_TIMEOUT_MS);
         def s as Sentence init readSentenceAfter($socket, replyBudget(), $head);
         net.setReadDeadline($socket, 0);
@@ -1234,15 +1274,4 @@ export func cancel(session as Session, tag as string) as null {
  */
 export func close(session as Session) as null {
     abandon($session);
-}
-
-/**
- * An alias of `withSkipVerify` (stance 8: one name per builder across
- * modules and decks).
- * @param o {Options} the options
- * @return {Options} a fresh options
- * @deprecated use `withSkipVerify`; removed in the next minor release
- */
-export func insecure(o as Options) as Options {
-    return withSkipVerify($o);
 }

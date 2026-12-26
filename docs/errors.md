@@ -6,8 +6,8 @@
 A `!trap` (the command failed; the session stays usable) or `!fatal` (the
 router closes the connection) throws a `mikrotik.MikrotikError`, kind
 `"mikrotik"`, with the `reply`, the trap's `category` and the router's
-`routerMessage`. The same kind, with `reply` `""`, is a bad query word or
-attribute name, a reply word that is not UTF-8 (the message names its field;
+`routerMessage`. The same kind, with `reply` `""`, is an empty command, a bad
+query word or attribute name, a reply word that is not UTF-8 (the message names its field;
 thrown after the reply's `!done`, so the session stays usable), and a
 malformed reply: an empty sentence, a length prefix that is reserved (first
 byte `0xF8` and up) or not in its shortest form, or a login challenge that is
@@ -41,5 +41,7 @@ connection is out of step; every later call on it is kind `"closed"`, and
 A reply - every sentence up to `!done`, so all of `talk`'s rows - may hold at
 most 262144 words and 64 MiB of word text, a sentence 4096 words, a word 64
 MiB. A router that sends more gets kind `"limit"` before the excess is read,
-so a broken or hostile one cannot exhaust memory; the session is closed. Read a table too large for one reply in parts:
-query words filter its rows on the router, and `.proplist` trims its columns.
+so a broken or hostile one cannot exhaust memory; the session is closed. The
+same caps hold for the replies of other tags waiting for their reader (4096
+sentences). Read a table too large for one reply in parts: query words filter
+its rows on the router, and `.proplist` trims its columns.

@@ -43,7 +43,7 @@ mikrotik.close($s);
 
 ## Requirements
 
-Jennifer 0.29.0 or newer, the default `jennifer` binary (`net`), not
+Jennifer 0.31.0 or newer, the default `jennifer` binary (`net`), not
 `jennifer-tiny`, and a router with the `api` or `api-ssl` service enabled.
 
 ## Development

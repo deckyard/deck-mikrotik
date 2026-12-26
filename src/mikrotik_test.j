@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.29.0
+# pragma-jennifer-version: >=0.31.0
 
 /**
  * White-box tests for the entry module: jennifer test src/mikrotik_test.j
@@ -13,6 +13,7 @@
  */
 use testing;
 use task;
+use math;
 use httpd;
 use convert;
 use time;
@@ -612,7 +613,7 @@ func tlsLogin(srv as httpd.Server, o as Options) {
 }
 
 func testApiSslVerifiesTheCertificate() {
-    def srv as httpd.Server init httpd.listenWith(
+    def srv as httpd.Server init httpd.listen(
         "127.0.0.1:0",
         httpd.Options{
             certPem: encoding.encode("utf-8", TEST_LEAF),
@@ -749,11 +750,6 @@ func testAReplyOverItsBudgetIsLimit() {
     testing.assertEqual(budgetKind($rows, Budget{words: 1000, bytes: 79}), "limit");
     testing.assertEqual(replyBudget().words, MAX_REPLY_WORDS);
     testing.assertEqual(replyBudget().bytes, MAX_REPLY_BYTES);
-}
-
-func testInsecureIsTheOldNameOfWithSkipVerify() {
-    def o as Options;
-    testing.assertEqual(insecure($o), withSkipVerify($o));
 }
 
 # --- a scripted router: canned raw replies ------------------------------------
@@ -1100,4 +1096,89 @@ func testASentenceIsOneBuffer() {
         hex(encodeSentence(["/a", "=b=c"])),
         "022f6104" + hex(encoding.encode("utf-8", "=b=c")) + "00");
     testing.assertEqual(encodeSentence(["/a", "=b=c"]), rawSentence(["/a", "=b=c"]));
+}
+
+# An IPv6 address is dialled in brackets, written with them or without.
+func testAnIpv6HostIsDialledInBrackets() {
+    testing.assertEqual(dialAddress("::1", 8729), "[::1]:8729");
+    testing.assertEqual(dialAddress("[fe80::1%eth0]", 8729), "[fe80::1%eth0]:8729");
+    testing.assertEqual(dialAddress("router.lan", 8728), "router.lan:8728");
+    # nothing listens there: the address itself must not be refused
+    try {
+        connect(withPort(optionsTLS("::1", "admin", "pw"), 1));
+        throw Error{kind: "missed", message: "a refused connection"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "net");
+        testing.assertFalse(strings.contains($e.message, "too many colons"));
+    }
+}
+
+# An empty command would end the sentence at its first word and send the
+# attributes as a sentence of their own: refused before anything is sent.
+func testAnEmptyCommandIsRefused() {
+    def s as Session init scripted([rawSentences([["!re", "=name=a"], ["!done"]])]);
+    testing.assertEqual(kindOfTalk($s, ""), "mikrotik");
+    testing.assertEqual(talk($s, "/ip/print", {}), [{"name": "a"}]);
+    close($s);
+}
+
+# A wait that ran out leaves the idle timeout of the session's other reads as
+# it was, so a router that stalls inside a later reply is noticed.
+func testAnExpiredWaitKeepsTheIdleTimeout() {
+    def listener as net.Listener init net.listen("127.0.0.1:0");
+    defer net.close($listener);
+    def c as net.Conn init net.connect(net.address($listener));
+    defer net.close($c);
+    try {
+        readHead($c, 50, 150);
+        throw Error{kind: "missed", message: "the wait"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "timeout");
+    }
+    def t0 as int init time.unixMilliseconds(time.now());
+    net.setReadDeadline($c, 3000);
+    try {
+        readN($c, 1);
+        throw Error{kind: "missed", message: "the idle timeout"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "timeout");
+    }
+    testing.assertTrue(time.unixMilliseconds(time.now()) - $t0 < 2000);
+}
+
+# The largest wait is no limit; its deadline does not overflow.
+func testTheLargestWaitIsNoLimit() {
+    for (def ms in [math.MAX_INT, math.MAX_INT - 1]) {
+        def s as Session init scripted([rawSentences([["!re", ".tag=A", "=topic=late"]])]);
+        writeSentence($s.socket, ["/x"]);
+        def topic as string init "";
+        try {
+            $topic = receiveReplyWithin($s, "A", $ms)["topic"];
+        } catch (e) {
+            $topic = $e.message;
+        }
+        close($s);
+        testing.assertEqual($topic, "late");
+    }
+}
+
+# More replies of another tag than may be held: the one that does not fit is
+# lost to its reader, so the session is closed. The queue is searched once per
+# call, not once per reply read, so filling it takes no quadratic time.
+func testAFullQueueInAStreamClosesTheSession() {
+    def replies as list of list of string init [];
+    for (def i in 0..MAX_PENDING_SENTENCES + 1) {
+        $replies[] = ["!re", ".tag=B"];
+    }
+    def s as Session init scripted([rawSentences($replies), rawSentences([["!done"]])]);
+    writeSentence($s.socket, ["/x"]);
+    def t0 as int init time.unixMilliseconds(time.now());
+    try {
+        receiveReply($s, "A");
+        throw Error{kind: "missed", message: "the queue cap"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "limit");
+    }
+    testing.assertTrue(time.unixMilliseconds(time.now()) - $t0 < 5000);
+    testing.assertEqual(kindOfTalk($s, "/two"), "closed");
 }

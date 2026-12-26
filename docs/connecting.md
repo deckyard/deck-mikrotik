@@ -20,7 +20,8 @@ def s as mikrotik.Session init mikrotik.connect(mikrotik.withCA(
 ```
 
 `withSkipVerify(opts)` accepts any certificate. TLS still encrypts, but anyone on
-the path can pose as the router; use it only on a wire you trust.
+the path can pose as the router; use it only on a wire you trust. Code written
+for 0.6 that calls `insecure(opts)` calls `withSkipVerify(opts)` instead.
 
 `options` is plain TCP (the `api` service, port 8728), where the password and
 every command cross the network in the clear. `connect` refuses to log in

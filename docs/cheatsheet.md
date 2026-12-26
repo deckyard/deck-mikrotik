@@ -12,7 +12,7 @@ import "@deckyard/mikrotik/" as mikrotik;
 
 A `!trap` or `!fatal` reply, a reply word that is not UTF-8, a malformed reply
 (an empty sentence, a reserved or overlong length prefix, a bad login
-challenge), a bad query word or attribute name, and a plain-TCP login without
+challenge), an empty command, a bad query word or attribute name, and a plain-TCP login without
 `allowInsecureAuth` throw a `MikrotikError` (kind `"mikrotik"`). A socket
 failure is `net`'s `net.NetError` (kind `"net"`); a deadline, a router closing
 mid-sentence and a reply over a cap (a word over 64 MiB, a sentence over 4096
@@ -31,7 +31,7 @@ and the session stays usable.
 
 | Field | Meaning |
 |---|---|
-| `host as string` | router IP or DNS name |
+| `host as string` | router IP (IPv6 with or without brackets) or DNS name |
 | `port as int` | 8728 plain, 8729 api-ssl |
 | `user as string` | API user |
 | `password as string` | API password |
@@ -69,7 +69,6 @@ Every error of kind `"mikrotik"`.
 | `mikrotik.withPort(o, port)` | `Options` | another port |
 | `mikrotik.withCA(o, pem)` | `Options` | trust a private CA or pinned certificate |
 | `mikrotik.withSkipVerify(o)` | `Options` | accept any certificate |
-| `mikrotik.insecure(o)` | `Options` | deprecated name of `withSkipVerify` |
 | `mikrotik.connect(opts)` | `Session` | dial and log in (MD5 challenge for pre-6.43) |
 | `mikrotik.close(session)` | | close the connection; nothing if already closed |
 
@@ -90,9 +89,9 @@ Every error of kind `"mikrotik"`.
 | `mikrotik.talkTagged(session, command, attrs, tag)` | `list of map of string to string` | with a `.tag=` word; `""` generates one; only replies carrying the tag |
 | `mikrotik.listen(session, command, params)` | `string` | start a streaming command, returns its tag |
 | `mikrotik.receiveReply(session, tag)` | `map of string to string` | next pushed reply; `{}` once the stream ended; waits 30 s |
-| `mikrotik.receiveReplyWithin(session, tag, timeoutMs)` | `map of string to string` | as `receiveReply`, waiting `timeoutMs` (`0`: no limit); a `"timeout"` leaves the session usable |
+| `mikrotik.receiveReplyWithin(session, tag, timeoutMs)` | `map of string to string` | as `receiveReply`, waiting `timeoutMs` (`0` or `math.MAX_INT`: no limit); a `"timeout"` leaves the session usable |
 | `mikrotik.cancel(session, tag)` | | `/cancel` the stream |
 
 Replies of other tags read while waiting are held (up to 4096 sentences within
 the reply caps) for the call that reads their tag. One task at a time may call
-into a session.
+into a session; only `cancel` may run while another waits in `receiveReply`.

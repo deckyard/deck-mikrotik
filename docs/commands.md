@@ -37,7 +37,8 @@ Some commands keep pushing replies (`/interface/monitor-traffic`, `/ping`,
 once the stream has ended; `cancel` stops it. Every call reads only the
 replies of its own tag: replies of other tags read on the way are held for the
 call that reads their tag, so a `talk` while a stream runs, or two streams on
-one session, lose nothing. One task at a time may call into a session.
+one session, lose nothing. One task at a time may call into a session; only
+`cancel` may run while another waits in `receiveReply`.
 
 ```jennifer
 def tag as string init mikrotik.listen($s, "/interface/monitor-traffic", {"interface": "ether1"});

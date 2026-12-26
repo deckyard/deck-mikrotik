@@ -52,7 +52,8 @@ It leaves out:
 - **A cancelled stream is not an error.** `receiveReply` takes the trap of
   category `2` (interrupted) that answers `/cancel` as the end of the stream
   and returns `{}`.
-- **Strict words.** A query word must start with `?`, and an attribute name
+- **Strict words.** A command must be non-empty (a zero-length word ends the
+  sentence), a query word must start with `?`, and an attribute name
   must be non-empty and hold no `=`, since RouterOS would read a different
   attribute. Values are sent as given.
 - **Auto-generated tags** are UUIDs, so two streams on a session cannot
@@ -62,7 +63,7 @@ It leaves out:
 
 `MikrotikError` (kind `"mikrotik"`) is the one struct for every error of that
 kind: a `!trap` (`reply` `"trap"`, the trap's `category`, the router's
-`routerMessage`), a `!fatal` (`reply` `"fatal"`), and a refused query word,
+`routerMessage`), a `!fatal` (`reply` `"fatal"`), and a refused command, query word,
 attribute name or plain-TCP login, a reply word that is not UTF-8, and a
 malformed reply (`reply` `""`).
 
@@ -136,8 +137,7 @@ router. The examples need one, so CI parses them only.
 
 ## Dependencies on the interpreter
 
-- The floor is `>=0.29.0` (`channel.size`), for the UTF-8 codecs of `encoding.encode` /
-  `decode`.
+- The floor is `>=0.31.0`, for `net.connect` with options.
 - `net` with TLS, read deadlines and `net.NetError` (M28.65); thrown error
   structs (M28.50, M28.53). The `net` capability means the default `jennifer`
   binary only.
