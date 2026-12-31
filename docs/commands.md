@@ -52,7 +52,10 @@ def samples as int init task.wait($reader);
 ```
 
 The router answers a cancel with a `!trap` of category `2` (interrupted) and a
-`!done`; `receiveReply` takes them as the end of the stream. A failure inside
+`!done`; `receiveReply` takes them as the end of the stream. Reading on after
+`cancel` is optional: other calls on the session then drop the stream's
+replies instead of holding them, those already held included once its `!done`
+arrives, and `receiveReply` returns the empty map. A failure inside
 the reader is raised at `task.wait`, so put the `try` there. `talkTagged` adds
 a tag to a one-shot command and still reads to its `!done`.
 

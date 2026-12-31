@@ -34,7 +34,7 @@ and the session stays usable.
 | `password as string` | API password |
 | `tls as bool` | api-ssl |
 | `skipVerify as bool` | accept any certificate (`withSkipVerify`) |
-| `caCert as bytes` | a PEM certificate to trust besides the system roots (`withCA`) |
+| `caCert as bytes` | a PEM certificate to trust in place of the system roots (`withCA`) |
 | `allowInsecureAuth as bool` | log in over plain TCP anyway; default `false`, refused without `tls` |
 
 ### `Session`
@@ -44,6 +44,7 @@ and the session stays usable.
 | `socket as net.Conn` | the logged-in connection |
 | `pending as channel of Sentence` | internal: replies of other tags, held for their reader |
 | `pendingLeft as channel of Budget` | internal: what `pending` may still hold |
+| `stopped as kv.Store` | internal: the streams that were stopped, whose replies are not held |
 
 ### `MikrotikError`
 
@@ -87,7 +88,7 @@ Every error of kind `"mikrotik"`.
 | `mikrotik.listen(session, command, params)` | `string` | start a streaming command, returns its tag |
 | `mikrotik.receiveReply(session, tag)` | `map of string to string` | next pushed reply; `{}` once the stream ended; waits 30 s |
 | `mikrotik.receiveReplyWithin(session, tag, timeoutMs)` | `map of string to string` | as `receiveReply`, waiting `timeoutMs` (`0` or `math.MAX_INT`: no limit); a `"timeout"` leaves the session usable |
-| `mikrotik.cancel(session, tag)` | | `/cancel` the stream |
+| `mikrotik.cancel(session, tag)` | | `/cancel` the stream; reading it to its end is optional |
 
 Replies of other tags read while waiting are held (up to 4096 sentences within
 the reply caps) for the call that reads their tag. One task at a time may call

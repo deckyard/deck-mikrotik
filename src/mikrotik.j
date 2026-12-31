@@ -42,12 +42,14 @@
 use net;
 use binary;
 use strings;
+use lists;
 use maps;
 use math;
 use hash;
 use encoding;
 use uuid;
 use channel;
+use kv;
 use time;
 
 /**
@@ -62,8 +64,8 @@ use time;
  * @field password {string} the API password
  * @field tls {bool} whether to use api-ssl (TLS)
  * @field skipVerify {bool} accept *any* certificate (disables authentication; prefer `withCA`)
- * @field caCert {bytes} a PEM certificate to trust besides the system roots (a
- *   private CA or pinned cert)
+ * @field caCert {bytes} a PEM certificate to trust in place of the system roots
+ *   (a private CA or pinned cert)
  * @field allowInsecureAuth {bool} log in over plain TCP anyway (default false:
  *   refused without `tls`)
  */
@@ -87,11 +89,14 @@ export def struct Options {
  * @field pending {channel of Sentence} internal: replies of other tags read
  *   while waiting for a reply, held for the call that reads their tag
  * @field pendingLeft {channel of Budget} internal: what `pending` may still hold
+ * @field stopped {kv.Store} internal: the streams `cancel` or a `!trap` stopped,
+ *   whose replies are no longer held
  */
 export def struct Session {
     socket as net.Conn,
     pending as channel of Sentence,
-    pendingLeft as channel of Budget
+    pendingLeft as channel of Budget,
+    stopped as kv.Store
 };
 
 /**
@@ -203,9 +208,16 @@ def const MAX_REPLY_BYTES as int init 67108864;
 # number, and their words and bytes together (the reply caps again).
 def const MAX_PENDING_SENTENCES as int init 4096;
 
-# The tag prefix of `cancel`'s own `/cancel` sentence; replies carrying it are
-# dropped wherever they are read.
+# The tag prefix of `cancel`'s own `/cancel` sentence, before the tag it stops;
+# replies carrying it are dropped wherever they are read.
 def const CANCEL_TAG_PREFIX as string init "mikrotik-cancel-";
+
+# What `Session.stopped` holds for a tag: its stream was told to stop, or its
+# `!done` was dropped too, so the tag's next reader is at the end. A stream
+# nobody asks about again is forgotten after STOPPED_TTL_S seconds.
+def const STREAM_STOPPED as string init "stopped";
+def const STREAM_ENDED as string init "ended";
+def const STOPPED_TTL_S as int init 3600;
 
 # Budget is what the rest of a reply may still hold (private).
 def struct Budget {
@@ -308,7 +320,7 @@ export func withPort(o as Options, port as int) as Options {
 
 /**
  * Copy options that trust a specific PEM certificate (a private CA or a pinned
- * self-signed router cert) in addition to the system roots. The preferred way to
+ * self-signed router cert) in place of the system roots. The preferred way to
  * reach a self-signed api-ssl router: the peer is still authenticated, just
  * against this certificate.
  * @param o {Options} the options
@@ -587,10 +599,17 @@ func readSentence(socket as net.Conn) {
 
 # --- sentence <-> row mapping (private) -------------------------------------
 
+# Fields are a sentence's attributes (private): `values` by name, and `odd`, the
+# first word that starts with `=` but has no second one ("" for none).
+def struct Fields {
+    values as map of string to string,
+    odd as string
+};
+
 # parseFields folds a sentence's `=key=value` words (after the reply word) into
 # a map.
 func parseFields(sentence as list of string) {
-    def fields as map of string to string init {};
+    def out as Fields;
     def i as int init 1;
     while ($i < len($sentence)) {
         def w as string init $sentence[$i];
@@ -598,12 +617,43 @@ func parseFields(sentence as list of string) {
             def rest as string init $w[1..];
             def eq as int init strings.indexOf($rest, "=");
             if ($eq >= 0) {
-                $fields[$rest[..$eq]] = $rest[$eq + 1..];
+                $out.values[$rest[..$eq]] = $rest[$eq + 1..];
+            } elseif ($out.odd == "") {
+                $out.odd = $w;
             }
         }
         $i = $i + 1;
     }
-    return $fields;
+    return $out;
+}
+
+# The reply words of the API. `!empty` (RouterOS 7.18 and later) says that a
+# print has no rows; a `!done` follows it.
+def const REPLY_WORDS as list of string init ["!re", "!done", "!trap", "!fatal", "!empty"];
+
+# oddWord is the word that makes a sentence malformed, "" for a sound one: a
+# reply word the API does not know, or an attribute word without a value.
+func oddWord(s as Sentence, fields as Fields) {
+    # a first word that was not UTF-8 is held as "" and reported by `bad`
+    if ($s.words[0] != "" and not lists.contains(REPLY_WORDS, $s.words[0])) {
+        return $s.words[0];
+    }
+    return $fields.odd;
+}
+
+# unknownWord is the MikrotikError of a sentence `oddWord` found malformed.
+func unknownWord(word as string) {
+    def shown as string init $word;
+    if (len($shown) > 64) {
+        $shown = $shown[..64] + "...";
+    }
+    return MikrotikError{
+        kind: "mikrotik",
+        message: "mikrotik: malformed reply: unexpected word \"" + $shown + "\"",
+        reply: "",
+        category: "",
+        routerMessage: ""
+    };
 }
 
 # parseTag returns the value of a reply sentence's `.tag=<id>` word (the API tag
@@ -686,7 +736,8 @@ func newSession(socket as net.Conn) {
     def s as Session init Session{
         socket: $socket,
         pending: channel.make(MAX_PENDING_SENTENCES),
-        pendingLeft: channel.make(1)
+        pendingLeft: channel.make(1),
+        stopped: kv.open()
     };
     channel.send($s.pendingLeft, replyBudget());
     return $s;
@@ -698,6 +749,7 @@ func newSession(socket as net.Conn) {
 func abandon(session as Session) {
     try {
         net.close($session.socket);
+        kv.close($session.stopped);
     } catch (e) {
         if ($e.kind != "closed") {
             throw $e;
@@ -757,31 +809,85 @@ func takeHeld(session as Session, tag as string, all as bool) {
     return $out;
 }
 
-# nextFor returns the next sentence for `tag` (any when `all`): a held one, else
-# read off the wire, holding the sentences of other tags met on the way. The
-# replies to `cancel`'s own `/cancel` are dropped.
-func nextFor(session as Session, tag as string, all as bool, left as Budget) {
-    def held as Taken init takeHeld($session, $tag, $all);
-    if ($held.found) {
-        return $held.sentence;
+# setAside deals with a sentence of another tag than the one being read: it is
+# held for its reader, unless its stream was stopped or it answers `cancel`'s
+# own `/cancel`; those are dropped. May throw as `hold` does.
+func setAside(session as Session, s as Sentence) {
+    def done as bool init $s.words[0] == "!done";
+    if (strings.startsWith($s.tag, CANCEL_TAG_PREFIX)) {
+        if ($done) {
+            settle($session, $s.tag[len(CANCEL_TAG_PREFIX)..]);
+        }
+    } elseif ($s.tag == "" or not kv.has($session.stopped, $s.tag)) {
+        hold($session, $s);
+    } elseif ($done) {
+        dropStream($session, $s.tag);
     }
+}
+
+# stopStream records that the rest of a stream is not wanted: what other calls
+# read of it from here on is dropped.
+func stopStream(session as Session, tag as string) {
+    kv.set($session.stopped, $tag, STREAM_STOPPED, STOPPED_TTL_S);
+}
+
+# settle drops what is held of a stopped stream when its `!done` is among it:
+# no later sentence will do that.
+func settle(session as Session, tag as string) {
+    def ended as bool init false;
+    for (def i in 0..channel.size($session.pending)) {
+        def s as Sentence init channel.recv($session.pending);
+        $ended = $ended or ($s.tag == $tag and $s.words[0] == "!done");
+        channel.send($session.pending, $s);
+    }
+    if ($ended) {
+        dropStream($session, $tag);
+    }
+}
+
+# dropStream drops the held sentences of a stopped stream that ended, and
+# remembers the end for a reader that still asks.
+func dropStream(session as Session, tag as string) {
+    while (takeHeld($session, $tag, false).found) {
+        continue;
+    }
+    kv.set($session.stopped, $tag, STREAM_ENDED, STOPPED_TTL_S);
+}
+
+# atEnd tells whether the `!done` of `tag` (any when `all`) was dropped, and
+# forgets it: the caller reports the end of the stream.
+func atEnd(session as Session, tag as string, all as bool) {
+    def tags as list of string init [$tag];
+    if ($all) {
+        $tags = kv.keys($session.stopped);
+    }
+    for (def t in $tags) {
+        if (kv.get($session.stopped, $t) == STREAM_ENDED) {
+            kv.delete($session.stopped, $t);
+            return true;
+        }
+    }
+    return false;
+}
+
+# readFor reads the next sentence for `tag` off the wire, setting aside the
+# sentences of other tags met on the way.
+func readFor(session as Session, tag as string, left as Budget) {
     while (true) {
         def s as Sentence init readSentenceWithin($session.socket, $left);
         # A !fatal ends every command on the session, whatever its tag.
-        if ($all or $s.tag == $tag or $s.words[0] == "!fatal") {
+        if ($s.tag == $tag or $s.words[0] == "!fatal") {
             return $s;
         }
-        if (not strings.startsWith($s.tag, CANCEL_TAG_PREFIX)) {
-            hold($session, $s);
-        }
+        setAside($session, $s);
     }
 }
 
 # --- replies (private) ------------------------------------------------------
 
 # One command's collected reply (private): the `!re` rows, the `!done` ret, and
-# the error to throw once the reply was read to its `!done` (a `!trap`, or a
-# word that is not UTF-8).
+# the error to throw once the reply was read to its `!done` (a `!trap`, a word
+# that is not UTF-8, or one the API does not know).
 def struct Reply {
     rows as list of map of string to string,
     ret as string,
@@ -792,18 +898,30 @@ def struct Reply {
 # collectReplyWithin reads the sentences tagged `tag` ("" for an untagged
 # command) to `!done`, held to `budget`, charged sentence by sentence (the tests
 # pass a small one). Sentences of other tags are held for their readers. A
-# `!trap`, or a word that is not UTF-8, is returned as the reply's failure once
-# its `!done` is read; a `!fatal` throws at once.
+# `!trap`, a word that is not UTF-8 or an unknown word is returned as the
+# reply's failure once its `!done` is read; a `!fatal` throws at once.
 func collectReplyWithin(session as Session, tag as string, budget as Budget) {
     def left as Budget init $budget;
     def out as Reply;
     def rows as list of map of string to string init [];
     def bad as string init "";
+    def odd as string init "";
     def trapFields as map of string to string init {};
     def trapped as bool init false;
     def done as bool init false;
+    # what this call sets aside is never of its own tag, so once the queue has
+    # none it is not searched again
+    def inQueue as bool init true;
     repeat {
-        def got as Sentence init nextFor($session, $tag, false, $left);
+        def got as Sentence;
+        if ($inQueue) {
+            def held as Taken init takeHeld($session, $tag, false);
+            $inQueue = $held.found;
+            $got = $held.sentence;
+        }
+        if (not $inQueue) {
+            $got = readFor($session, $tag, $left);
+        }
         def sentence as list of string init $got.words;
         $left.words = $left.words - len($sentence);
         $left.bytes = ($left.bytes) - $got.bytes;
@@ -811,7 +929,11 @@ func collectReplyWithin(session as Session, tag as string, budget as Budget) {
             $bad = $got.bad;
         }
         def reply as string init $sentence[0];
-        def fields as map of string to string init parseFields($sentence);
+        def parsed as Fields init parseFields($sentence);
+        def fields as map of string to string init $parsed.values;
+        if ($odd == "") {
+            $odd = oddWord($got, $parsed);
+        }
         if ($reply == "!re") {
             $rows[] = $fields;
         } elseif ($reply == "!done") {
@@ -834,6 +956,9 @@ func collectReplyWithin(session as Session, tag as string, budget as Budget) {
     } elseif ($bad != "") {
         $out.failed = true;
         $out.failure = notUtf8($bad);
+    } elseif ($odd != "") {
+        $out.failed = true;
+        $out.failure = unknownWord($odd);
     }
     return $out;
 }
@@ -851,8 +976,9 @@ func notUtf8(what as string) {
 
 # exchangeWithin sends `words` and collects the reply tagged `tag` within
 # `budget` and `deadlineMs` (the whole reply). A failure on the way abandons
-# the session, whose socket is then out of step; a `!trap` or a word that is
-# not UTF-8 throws after the `!done`, with the session still usable.
+# the session, whose socket is then out of step; a `!trap`, a word that is not
+# UTF-8 or an unknown one throws after the `!done`, with the session still
+# usable.
 func exchangeWithin(
     session as Session,
     words as list of string,
@@ -982,6 +1108,7 @@ export func connect(opts as Options) as Session {
     errdefer net.close($socket);
     net.setIdleTimeout($socket, IDLE_TIMEOUT_MS);
     def session as Session init newSession($socket);
+    errdefer kv.close($session.stopped);
     login($session, $opts.user, $opts.password);
     return $session;
 }
@@ -1133,7 +1260,8 @@ export func receiveReply(session as Session, tag as string) as map of string to 
  * `!done` for the tag - e.g. after `cancel`), which is the loop's stop signal.
  * Replies of other tags read on the way are held for their reader. A
  * `cancel`-induced `!trap` (category `2`, interrupted) is absorbed; any other
- * `!trap` of the tag, or a `!fatal`, throws. When nothing arrives in time it
+ * `!trap` of the tag, or a `!fatal`, throws; after the `!trap` the next call
+ * returns the stream end. When nothing arrives in time it
  * throws kind `"timeout"` and the session stays usable (call again, or
  * `cancel`); once a reply has begun it must arrive within the exchange deadline.
  * @param session {Session} the session
@@ -1141,8 +1269,8 @@ export func receiveReply(session as Session, tag as string) as map of string to 
  * @param timeoutMs {int} how long to wait in ms; 0 or `math.MAX_INT` waits
  *   without a limit
  * @return {map of string to string} the next reply's fields, or {} at stream end
- * @throws {MikrotikError} kind "mikrotik" on a genuine !trap / !fatal reply or a
- *   negative timeout
+ * @throws {MikrotikError} kind "mikrotik" on a genuine !trap / !fatal reply, a
+ *   malformed one or a negative timeout
  */
 export func receiveReplyWithin(
     session as Session,
@@ -1168,13 +1296,17 @@ export func receiveReplyWithin(
             def held as Taken init takeHeld($session, $tag, $all);
             $inQueue = $held.found;
             $s = $held.sentence;
+            if (not $inQueue and atEnd($session, $tag, $all)) {
+                return {};
+            }
         }
         if (not $inQueue) {
             $s = waitSentence($session, $limitMs, $endAt);
         }
         if ($all or $s.tag == $tag) {
             def reply as string init $s.words[0];
-            def fields as map of string to string init parseFields($s.words);
+            def parsed as Fields init parseFields($s.words);
+            def fields as map of string to string init $parsed.values;
             if ($reply == "!fatal") {
                 abandon($session);
                 replyError("fatal", $fields);
@@ -1182,24 +1314,33 @@ export func receiveReplyWithin(
             if ($s.bad != "") {
                 throw notUtf8($s.bad);
             }
+            def odd as string init oddWord($s, $parsed);
+            if ($odd != "") {
+                throw unknownWord($odd);
+            }
             if ($reply == "!re") {
                 return $fields;
             }
             if ($reply == "!done") {
+                kv.delete($session.stopped, $s.tag);
                 return {};
             }
             # A cancel interrupts the streaming command with a trap of category
             # 2 (interrupted); it is normal end-of-stream, not an error, so keep
             # reading for the trailing !done.
             if ($reply == "!trap" and fieldOr($fields, "category") != "2") {
+                # Its !done follows; without another call for the tag it is
+                # dropped where it is read.
+                stopStream($session, $s.tag);
+                settle($session, $s.tag);
                 replyError("trap", $fields);
             }
         } elseif ($s.words[0] == "!fatal") {
             abandon($session);
-            replyError("fatal", parseFields($s.words));
-        } elseif (not strings.startsWith($s.tag, CANCEL_TAG_PREFIX)) {
+            replyError("fatal", parseFields($s.words).values);
+        } else {
             try {
-                hold($session, $s);
+                setAside($session, $s);
             } catch (e) {
                 # the sentence is lost to the reader of its tag
                 abandon($session);
@@ -1257,13 +1398,18 @@ func waitSentence(session as Session, timeoutMs as int, endAt as int) {
  * Stop a streaming command started with `listen` by issuing `/cancel` naming its
  * tag. Fire-and-forget: the resulting `!trap` (interrupted) and `!done` for the
  * stream are read by the `receiveReply` loop (which then returns {} and lets the
- * loop exit); the `/cancel`'s own reply is dropped.
+ * loop exit); the `/cancel`'s own reply is dropped. Reading on is optional:
+ * other calls on the session drop the stream's replies instead of holding them,
+ * and once they have met its `!done`, `receiveReply` returns {} at once.
  * @param session {Session} the session
  * @param tag {string} the stream tag returned by `listen`
  */
 export func cancel(session as Session, tag as string) as null {
     def words as list of string init buildCancelWords($tag);
-    $words[] = ".tag=" + CANCEL_TAG_PREFIX + uuid.v4();
+    $words[] = ".tag=" + CANCEL_TAG_PREFIX + $tag;
+    if ($tag != "") {
+        stopStream($session, $tag);
+    }
     send($session, $words);
 }
 

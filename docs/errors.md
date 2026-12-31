@@ -7,8 +7,11 @@ router closes the connection) throws a `mikrotik.MikrotikError`, kind
 query word or attribute name, a reply word that is not UTF-8 (the message names its field;
 thrown after the reply's `!done`, so the session stays usable), and a
 malformed reply: an empty sentence, a length prefix that is reserved (first
-byte `0xF8` and up) or not in its shortest form, or a login challenge that is
-not 32 hex digits.
+byte `0xF8` and up) or not in its shortest form, a login challenge that is not
+32 hex digits, a reply word the API does not know (`!empty`, which RouterOS
+7.18 and later send for an empty result, is known) or an attribute word without
+a value (`=name`). The last two are thrown after the reply's `!done` too, so
+the session stays usable.
 
 ```jennifer
 try {

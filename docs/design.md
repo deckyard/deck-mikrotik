@@ -31,8 +31,16 @@ It leaves out:
   shared handle, so copies of the `Session` see one queue) for the call that
   reads their tag. A `talk` while a stream runs, and two streams on one
   session, lose nothing. The queue is capped like a reply (4096 sentences,
-  262144 words, 64 MiB). `cancel` tags its own `/cancel`, and replies to it
-  are dropped wherever they are read; a `!fatal` of any tag ends the call.
+  262144 words, 64 MiB). A call searches the queue only until it holds no
+  sentence of its tag, since what the call itself sets aside never is.
+  `cancel` tags its own `/cancel`, and replies to it are dropped wherever they
+  are read; a `!fatal` of any tag ends the call.
+- **A stopped stream is not held.** `cancel`, and a `!trap` of a stream, record
+  the tag in the session's `stopped` store (a `kv.Store`, shared by the copies
+  of the `Session` and safe beside the task that reads). Other calls drop the
+  rest of that stream, and at its `!done` what was held of it, so streams
+  nobody reads to the end do not fill the queue. The end is kept for an hour
+  for a reader that still asks.
 - **A trap leaves the session usable; a half-read reply closes it.** The
   `!done` that follows a `!trap` is read before the error is thrown. Any
   other failure while a sentence is written or a reply read (a cap, a
@@ -45,7 +53,11 @@ It leaves out:
   reported (a `MikrotikError` naming the field, after the reply's `!done`)
   rather than decoded into something else. A length prefix must use its
   shortest form and not a reserved first byte (`0xF8` and up); an empty
-  sentence and a login challenge that is not 32 hex digits are malformed.
+  sentence and a login challenge that is not 32 hex digits are malformed. So
+  are a reply word other than `!re`, `!done`, `!trap`, `!fatal` and `!empty`,
+  and an attribute word without its second `=`: skipping them would read a
+  corrupted reply as a shorter one. A router with a newer reply word fails
+  loudly.
 - **A cancelled stream is not an error.** `receiveReply` takes the trap of
   category `2` (interrupted) that answers `/cancel` as the end of the stream
   and returns `{}`.
@@ -117,7 +129,9 @@ tag's, a `talk` while a stream runs, and two streams with a trap in one reach
 the right reader; a reply trickled inside the idle timeout hits a short
 exchange deadline; a quiet stream waits past the idle timeout and a short wait
 leaves the session usable; a non-UTF-8 field, an empty sentence, reserved and
-overlong length prefixes and a bad login challenge are `MikrotikError`s. A
+overlong length prefixes, an unknown reply word, an attribute without a value
+and a bad login challenge are `MikrotikError`s. Cancelled and trapped streams
+leave nothing in the queue, and 4000 held sentences do not slow a reply. A
 write to a peer that does not read times out. A plain-TCP login is refused before
 dialling without `allowInsecureAuth` and dials with it; a sentence one word
 over the cap, and replies over a small word or byte budget, are `"limit"`. The api-ssl tests use an `httpd` TLS server

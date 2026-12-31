@@ -55,7 +55,7 @@ func testDecodeLenAtOffset() {
 
 func testParseFields() {
     def sentence as list of string init ["!re", "=name=ether1", "=type=ether", "=running=true"];
-    def f as map of string to string init parseFields($sentence);
+    def f as map of string to string init parseFields($sentence).values;
     testing.assertEqual($f["name"], "ether1");
     testing.assertEqual($f["type"], "ether");
     testing.assertEqual($f["running"], "true");
@@ -63,7 +63,7 @@ func testParseFields() {
 
 func testParseFieldsValueWithEquals() {
     # a value containing "=" keeps everything after the first "=" (comment=a=b)
-    def f as map of string to string init parseFields(["!re", "=comment=a=b=c"]);
+    def f as map of string to string init parseFields(["!re", "=comment=a=b=c"]).values;
     testing.assertEqual($f["comment"], "a=b=c");
 }
 
@@ -165,7 +165,7 @@ func testParseTag() {
 
     # `.tag` is distinct from the `=key=value` attribute words: parseFields does
     # not pick it up, and parseTag does not pick up a `=tag=` attribute.
-    def f as map of string to string init parseFields($tagged);
+    def f as map of string to string init parseFields($tagged).values;
     testing.assertTrue(not maps.has($f, "tag"));
     testing.assertEqual(parseTag(["!re", "=tag=99"]), "");
 }
@@ -317,7 +317,7 @@ def const OLD_CHALLENGE as string init "0123456789abcdef0123456789abcdef";
 def const OLD_RESPONSE as string init "00bb1a106c7a9fbf707247b06d10551cea";
 
 func fieldOf(sentence as list of string, key as string) {
-    def f as map of string to string init parseFields($sentence);
+    def f as map of string to string init parseFields($sentence).values;
     if (maps.has($f, $key)) {
         return $f[$key];
     }
@@ -1181,4 +1181,163 @@ func testAFullQueueInAStreamClosesTheSession() {
     }
     testing.assertTrue(time.unixMilliseconds(time.now()) - $t0 < 5000);
     testing.assertEqual(kindOfTalk($s, "/two"), "closed");
+}
+
+# --- unknown words -----------------------------------------------------------
+
+# A reply word the API does not know, or an attribute without a value, fails
+# after the reply's !done; `!empty` is an empty result.
+func testUnknownReplyWordsAreMalformed() {
+    def odd as list of list of list of string init [
+        [["!re", "=name=a"], ["!what", "=x=1"], ["!done"]],
+        [["!re", "=name"], ["!done"]],
+        [["re", "=name=a"], ["!done"]]
+    ];
+    for (def reply in $odd) {
+        def s as Session init scripted([
+            rawSentences($reply),
+            rawSentences([["!empty"], ["!done"]])
+        ]);
+        testing.assertEqual(kindOfTalk($s, "/ip/print"), "mikrotik");
+        testing.assertEqual(talk($s, "/ip/print", {}), []);
+        close($s);
+    }
+}
+
+# A trap goes before an unknown word: it says why the command failed.
+func testATrapGoesBeforeAnUnknownWord() {
+    def s as Session init scripted([
+        rawSentences([["!what"], ["!trap", "=message=refused"], ["!done"]])
+    ]);
+    try {
+        talk($s, "/ip/print", {});
+        throw Error{kind: "missed", message: "the trap"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "mikrotik");
+        def me as MikrotikError init $e;
+        testing.assertEqual($me.routerMessage, "refused");
+    }
+    close($s);
+}
+
+func testUnknownWordsInAStream() {
+    def s as Session init scripted([
+        rawSentences([["!empty", ".tag=A"], ["!what", ".tag=A"], ["!re", "=n=1", ".tag=A"]])
+    ]);
+    writeSentence($s.socket, ["/x"]);
+    try {
+        receiveReply($s, "A");
+        throw Error{kind: "missed", message: "the unknown word"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "mikrotik");
+        testing.assertContains($e.message, "\"!what\"");
+    }
+    testing.assertEqual(receiveReply($s, "A"), {"n": "1"});
+    close($s);
+}
+
+# --- streams nobody reads any more --------------------------------------------
+
+# A stream cancelled and not read on leaves nothing in the queue, whichever
+# !done comes first; asking for it afterwards is the end of the stream.
+func testACancelledStreamIsNotHeld() {
+    def rows as list of list of string init [["!re", "=n=1", ".tag=A"], ["!re", "=n=2", ".tag=A"]];
+    def trap as list of string init ["!trap", "=category=2", ".tag=A"];
+    def cancelDone as list of string init ["!done", ".tag=" + CANCEL_TAG_PREFIX + "A"];
+    def streamDone as list of string init ["!done", ".tag=A"];
+    def orders as list of list of list of string init [
+        [$trap, $cancelDone, $streamDone],
+        [$trap, $streamDone, $cancelDone]
+    ];
+    for (def tail in $orders) {
+        def after as list of list of string init lists.concat($rows, $tail);
+        def s as Session init scripted([
+            rawSentences(lists.concat($rows, [["!done"]])),
+            binary.make(0, 0),
+            rawSentences(lists.concat($after, [["!re", "=b=1", ".tag=B"], ["!done"]]))
+        ]);
+        talk($s, "/one", {});
+        testing.assertEqual(channel.size($s.pending), 2);
+        cancel($s, "A");
+        talk($s, "/two", {});
+        # only the row of the other stream is left
+        testing.assertEqual(channel.size($s.pending), 1);
+        def left as Budget init channel.recv($s.pendingLeft);
+        testing.assertEqual($left.words, MAX_REPLY_WORDS - 3);
+        channel.send($s.pendingLeft, $left);
+        testing.assertEqual(receiveReplyWithin($s, "A", 200), {});
+        testing.assertEqual(receiveReplyWithin($s, "B", 200), {"b": "1"});
+        close($s);
+    }
+}
+
+# A stream that ended before it was cancelled: its !done is held already, so
+# the answer to the /cancel is what clears the queue.
+func testACancelAfterTheEndClearsTheQueue() {
+    def s as Session init scripted([
+        rawSentences([["!re", "=n=1", ".tag=A"], ["!done", ".tag=A"], ["!done"]]),
+        binary.make(0, 0),
+        rawSentences([
+            ["!trap", ".tag=" + CANCEL_TAG_PREFIX + "A"],
+            ["!done", ".tag=" + CANCEL_TAG_PREFIX + "A"],
+            ["!done"]
+        ])
+    ]);
+    talk($s, "/one", {});
+    cancel($s, "A");
+    talk($s, "/two", {});
+    testing.assertEqual(channel.size($s.pending), 0);
+    testing.assertEqual(receiveReplyWithin($s, "A", 200), {});
+    close($s);
+}
+
+# After a stream's trap its !done is not held for a reader that gave up; one
+# that asks again is at the end.
+func testATrappedStreamIsNotHeld() {
+    def s as Session init scripted([
+        rawSentences([["!trap", "=category=0", "=message=x", ".tag=A"]]),
+        rawSentences([["!done", ".tag=A"], ["!done"]])
+    ]);
+    writeSentence($s.socket, ["/x"]);
+    try {
+        receiveReply($s, "A");
+        throw Error{kind: "missed", message: "the trap"};
+    } catch (e) {
+        testing.assertEqual($e.kind, "mikrotik");
+    }
+    talk($s, "/ip/print", {});
+    testing.assertEqual(channel.size($s.pending), 0);
+    testing.assertEqual(receiveReplyWithin($s, "A", 200), {});
+    close($s);
+}
+
+# rowsBesideHeld times a reply of 400 rows read with `held` sentences of a
+# stream waiting.
+func rowsBesideHeld(held as int) {
+    def pushed as list of list of string init [];
+    for (def i in 0..$held) {
+        $pushed[] = ["!re", "=n=1", ".tag=A"];
+    }
+    $pushed[] = ["!done"];
+    def rows as list of list of string init [];
+    for (def i in 0..400) {
+        $rows[] = ["!re", "=n=1"];
+    }
+    $rows[] = ["!done"];
+    def s as Session init scripted([rawSentences($pushed), rawSentences($rows)]);
+    talk($s, "/one", {});
+    testing.assertEqual(channel.size($s.pending), $held);
+    def t0 as int init time.unixMilliseconds(time.now());
+    testing.assertEqual(len(talk($s, "/two", {})), 400);
+    def took as int init time.unixMilliseconds(time.now()) - $t0;
+    close($s);
+    return $took;
+}
+
+# The queue is searched once per reply, not once per sentence: 4000 held
+# sentences add one pass, not 400.
+func testHeldSentencesDoNotSlowAReply() {
+    def alone as int init rowsBesideHeld(0);
+    def beside as int init rowsBesideHeld(4000);
+    testing.assertTrue($beside < $alone * 10 + 500);
 }
